@@ -13,8 +13,9 @@ pipx install aai-cli                 # recommended
 pipx install git+https://github.com/aramb-dev/aai-cli.git
 
 export ASSEMBLYAI_API_KEY='your-key' # put this in your shell secret manager, never Git
-# Optional WebSocket commands:
-pipx inject aai-cli websockets       # adds the extra to an existing install
+# Optional WebSocket commands (stream, ws):
+pipx inject aai-cli websockets       # pipx: adds the extra to an existing install
+# uv: uv tool install 'aai-cli[websocket]'
 
 aai --version
 aai doctor

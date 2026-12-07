@@ -21,7 +21,7 @@ def token(args):
 
 TERMINATE = '{"type":"Terminate"}'
 
-def _send_audio(socket, audio, chunk_bytes, chunk_seconds, min_bytes, silence, stop, errors):
+def _send_audio(socket, audio, chunk_bytes, chunk_seconds, min_bytes, silence, stop, errors, terminated):
     """Send PCM at real-time pace; the API returns inconsistent turns when audio arrives faster."""
     try:
         with audio:
@@ -29,7 +29,8 @@ def _send_audio(socket, audio, chunk_bytes, chunk_seconds, min_bytes, silence, s
                 # The API rejects messages under 50 ms, so pad a short final chunk with silence.
                 if len(chunk) < min_bytes: chunk += silence * (min_bytes - len(chunk))
                 socket.send(chunk); stop.wait(chunk_seconds)
-        if not stop.is_set(): socket.send(TERMINATE)
+        if not stop.is_set():
+            socket.send(TERMINATE); terminated.set()
     except Exception as exc:
         # Hand the failure to the receive loop and unblock it, rather than leaving it waiting.
         errors.append(exc); socket.close()
@@ -53,13 +54,13 @@ def stream(args):
     # Open the input before connecting so a bad path fails immediately.
     try: audio = open(args.audio, "rb") if args.audio else None
     except OSError as exc: fail(f"cannot read --audio: {exc}", 12, False, "Pass a readable raw PCM file.")
-    stop, errors, sender = threading.Event(), [], None
+    stop, terminated, errors, sender = threading.Event(), threading.Event(), [], None
     with connect()(f"wss://{host}/v3/ws?{urlencode(query, doseq=True)}", additional_headers={"authorization": api_key()}) as socket:
         if audio:
             chunk_bytes = max(1, args.sample_rate * bytes_per_sample * args.chunk_ms // 1000)
             min_bytes = args.sample_rate * bytes_per_sample * 50 // 1000
             silence = b"\xff" if args.encoding == "pcm_mulaw" else b"\x00"  # mu-law silence is 0xFF
-            sender = threading.Thread(target=_send_audio, args=(socket, audio, chunk_bytes, args.chunk_ms / 1000, min_bytes, silence, stop, errors), daemon=True)
+            sender = threading.Thread(target=_send_audio, args=(socket, audio, chunk_bytes, args.chunk_ms / 1000, min_bytes, silence, stop, errors, terminated), daemon=True)
             sender.start()
         try: _drain(socket)
         except KeyboardInterrupt:
@@ -67,7 +68,8 @@ def stream(args):
             stop.set()
             if sender: sender.join()
             if not errors:
-                socket.send(TERMINATE); _drain(socket)
+                if not terminated.is_set(): socket.send(TERMINATE)
+                _drain(socket)
     if errors: fail(f"audio sender failed: {errors[0]}", 14, False, "Check the --audio file and network, then retry.")
 
 def generic_ws(args):
