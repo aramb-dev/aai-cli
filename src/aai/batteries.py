@@ -1,24 +1,77 @@
 """Local, reusable batteries: media inspection, cache, ledger, batch and diagnostics."""
-import hashlib, json, os, shutil, sqlite3, subprocess, sys, time
+import getpass, hashlib, importlib.metadata, importlib.util, json, os, platform, shutil, sqlite3, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from .core import api_key, base, body, fail, request
-from . import interactive, prerecorded
+from .core import CONFIG, base, body, fail, read_config, request
+from . import __version__, interactive, prerecorded
 
 # XDG locations keep user data out of the installed package and out of source control.
 DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "aai"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "aai"
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "aai" / "config.json"
 DB = DATA_HOME / "usage.sqlite3"
 PRICING_NOTE = "Run `aai pricing <usd_per_audio_hour>` to enable estimates."
 KEEP = ("id", "status", "error")
 MEDIA_EXTS = {".mp3", ".wav", ".m4a", ".mp4", ".webm", ".ogg", ".flac", ".aac", ".aiff", ".mov"}
 
+REGIONS, FORMATS, EXPORTS = ("global", "us", "eu"), ("json", "text", "srt", "vtt"), ("json", "text", "srt", "vtt", "paragraphs", "sentences")
+# Every config key, its validity test, and the built-in default shown by `aai config`.
+SETTINGS = {
+    "region": (lambda v: v in REGIONS, "global"),
+    "speech_models": (lambda v: isinstance(v, list) and bool(v) and all(isinstance(m, str) and m for m in v), None),
+    "exports": (lambda v: isinstance(v, list) and all(e in EXPORTS for e in v), []),
+    "format": (lambda v: v in FORMATS, "json"),
+    "api_key": (lambda v: isinstance(v, str) and bool(v), None),
+    "estimated_usd_per_audio_hour": (lambda v: v is None or (isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0), None),
+}
+
 def config():
-    if not CONFIG.exists(): return {"estimated_usd_per_audio_hour": None}
-    try: return json.loads(CONFIG.read_text())
-    except json.JSONDecodeError: fail(f"invalid JSON: {CONFIG}")
+    data, error = read_config(CONFIG)
+    if error: fail(error, 12, False, "Fix or delete the file; `aai doctor` shows what is wrong.")
+    return data
+
+def config_problems(data):
+    return [f"unknown key {k!r}" if k not in SETTINGS else f"invalid {k}: {json.dumps(v)}" for k, v in data.items() if k not in SETTINGS or not SETTINGS[k][0](v)]
+
+def mask(key): return "****" + key[-4:] if len(key) > 12 else "****"
+
+def write_config(data):
+    CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # mkstemp creates the file 0600; os.replace swaps it in whole, so readers never see a partial or wider-mode file.
+    fd, tmp = tempfile.mkstemp(dir=CONFIG.parent, prefix=".config.", suffix=".json")
+    try:
+        with os.fdopen(fd, "w") as handle: handle.write(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, CONFIG)
+    except OSError as exc:
+        Path(tmp).unlink(missing_ok=True); fail(f"cannot write {CONFIG}: {exc}", 15, False, "Check the directory's permissions and free space.")
+
+def update_config(changes=None, remove=()):
+    """Change only the named keys, keeping everything else in the file."""
+    data = config()
+    write_config({**{k: v for k, v in data.items() if k not in remove}, **(changes or {})})
+
+def config_command(args):
+    if args.action == "show":
+        data, error = read_config(CONFIG)
+        env_key, rows = os.environ.get("ASSEMBLYAI_API_KEY"), []
+        for key, (valid, builtin) in SETTINGS.items():
+            if key == "api_key" and env_key: value, source = env_key, "env ASSEMBLYAI_API_KEY"
+            elif key in data: value, source = data[key], "config" if valid(data[key]) else "config (invalid; ignored)"
+            else: value, source = builtin, "default"
+            rows.append({"key": key, "value": mask(value) if key == "api_key" and isinstance(value, str) else value, "source": source})
+        return {"config": str(CONFIG), "exists": CONFIG.exists(), "error": error, "problems": config_problems(data), "precedence": "flags > environment > config file > built-in defaults", "settings": rows}
+    if args.key not in SETTINGS: fail(f"unknown config key: {args.key}", 12, False, "Use one of: " + ", ".join(SETTINGS) + ".")
+    if args.action == "unset":
+        update_config(remove=[args.key]); return {"ok": True, "unset": args.key, "config": str(CONFIG)}
+    if args.value is None: fail("config set needs KEY VALUE", 12, False, "For example `aai config set region eu`; pass - to read the value from stdin.")
+    raw = (getpass.getpass(f"{args.key}: ") if sys.stdin.isatty() else sys.stdin.readline()).strip() if args.value == "-" else args.value
+    try: value = raw if args.key in ("api_key", "region", "format") else json.loads(raw)
+    except ValueError: value = raw
+    # Lists also accept a comma-separated form: `aai config set exports text,srt`.
+    if args.key in ("speech_models", "exports") and isinstance(value, str): value = [item.strip() for item in value.split(",") if item.strip()]
+    if config_problems({args.key: value}): fail(f"invalid {args.key}: {raw if args.key != 'api_key' else '(hidden)'}", 12, False, {"region": "Use global, us or eu.", "format": "Use json, text, srt or vtt.", "exports": "Use any of " + ", ".join(EXPORTS) + "."}.get(args.key, "See `aai config --help`."))
+    update_config({args.key: value})
+    return {"ok": True, "set": args.key, "value": mask(value) if args.key == "api_key" else value, "config": str(CONFIG)}
 
 def file_hash(path):
     digest = hashlib.sha256()
@@ -142,11 +195,48 @@ def usage(args):
     if count == hits: cost = 0.0  # nothing was submitted, so the cost is known to be zero
     return {"month": args.month, "transcriptions": count, "audio_seconds": seconds, "audio_minutes": round(seconds / 60, 2), "estimated_usd": round(cost, 4) if cost is not None else None, "cache_hits": hits, "cached_audio_seconds": cached, "ledger": str(DB), "pricing_note": None if cost is not None else PRICING_NOTE}
 
+def check(name, status, detail, fix=None):
+    return {"check": name, "status": status, "detail": detail, **({"fix": fix} if fix else {})}
+
+def local_checks():
+    """Checks that need no network. ok / warn / missing (optional extras) / fail (aai cannot work as configured)."""
+    checks = [check("cli", "ok", f"aai {__version__}"), check("python", "ok", f"{platform.python_version()} ({sys.executable})")]
+    if shutil.which("ffprobe"): checks.append(check("ffprobe", "ok", shutil.which("ffprobe")))
+    elif sys.platform == "darwin" and shutil.which("afinfo"): checks.append(check("ffprobe", "ok", "not found; using macOS afinfo for durations (audio only)", "brew install ffmpeg to measure video too"))
+    else: checks.append(check("ffprobe", "warn", "not found; --dry-run and cost estimates show no duration", "Install ffmpeg: brew install ffmpeg, apt install ffmpeg or winget install ffmpeg."))
+    hint = "pipx inject aai-cli websockets, or uv tool install 'aai-cli[websocket]', or python3 -m pip install 'websockets>=12'"
+    try: found = importlib.metadata.version("websockets")
+    except importlib.metadata.PackageNotFoundError: found = "unknown version"
+    if importlib.util.find_spec("websockets") is None: checks.append(check("websockets", "missing", "optional; needed only by stream and ws", hint))
+    else:
+        try: sync_client = importlib.util.find_spec("websockets.sync.client") is not None
+        except ImportError: sync_client = False
+        checks.append(check("websockets", "ok", f"websockets {found}") if sync_client else check("websockets", "warn", f"websockets {found} is too old; stream and ws need >= 12", hint))
+    if not CONFIG.exists(): return checks + [check("config", "ok", f"{CONFIG} (none; built-in defaults)")]
+    data, error = read_config(CONFIG)
+    if error: return checks + [check("config", "fail", error, "Fix the JSON or delete the file; every other command refuses to run until then.")]
+    problems = config_problems(data)
+    checks.append(check("config", "warn" if problems else "ok", f"{CONFIG}" + (": " + "; ".join(problems) + " (ignored)" if problems else ""), "Fix with `aai config set KEY VALUE` or `aai config unset KEY`." if problems else None))
+    mode = CONFIG.stat().st_mode & 0o777
+    # A stored key must be private to this user. Windows has no POSIX modes, so skip it there.
+    if "api_key" in data and os.name != "nt" and mode & 0o077: checks.append(check("config_permissions", "warn", f"mode {mode:03o}: group/others can read the stored api_key", f"chmod 600 {CONFIG}"))
+    else: checks.append(check("config_permissions", "ok", f"mode {mode:03o}"))
+    return checks
+
 def doctor():
-    result = request("GET", "/v2/transcript", query={"limit": 1})
-    return {"ok": True, "api_key": "valid", "cache": str(CACHE), "ledger": str(DB), "pricing_config": str(CONFIG), "api_response": {"result_count": result.get("page_details", {}).get("result_count")}}
+    checks = local_checks()
+    result = {"ok": True, "api_key": "valid", "cache": str(CACHE), "ledger": str(DB), "pricing_config": str(CONFIG), "config": str(CONFIG), "version": __version__, "checks": checks}
+    source = "ASSEMBLYAI_API_KEY" if os.environ.get("ASSEMBLYAI_API_KEY") else "config file"
+    try: response = request("GET", "/v2/transcript", query={"limit": 1})
+    except SystemExit as exc:
+        # The diagnostic is already on stderr; keep the local checks on stdout and exit non-zero afterwards.
+        checks.append(check("api_key", "fail", "rejected or missing" if exc.code == 10 else "could not be verified", "Export a valid ASSEMBLYAI_API_KEY, then rerun `aai doctor`."))
+        return {**result, "ok": False, "api_key": "invalid" if exc.code == 10 else "unverified", "exit_code": exc.code}
+    checks.append(check("api_key", "ok", f"accepted (from {source})"))
+    result["api_response"] = {"result_count": response.get("page_details", {}).get("result_count")}
+    if any(item["status"] == "fail" for item in checks): result.update(ok=False, exit_code=12)
+    return result
 
 def setup_price(args):
-    CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    CONFIG.write_text(json.dumps({"estimated_usd_per_audio_hour": args.usd_per_audio_hour}, indent=2) + "\n"); os.chmod(CONFIG, 0o600)
+    update_config({"estimated_usd_per_audio_hour": args.usd_per_audio_hour})
     return {"ok": True, "config": str(CONFIG), "estimated_usd_per_audio_hour": args.usd_per_audio_hour, "note": "This is your local estimate, not an AssemblyAI quote."}
