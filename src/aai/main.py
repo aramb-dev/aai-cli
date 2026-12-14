@@ -20,6 +20,11 @@ def version():
 def parser(sub, name, description):
     p = sub.add_parser(name, description=description, formatter_class=FMT, help=description.split("\n", 1)[0])
     p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="preview this write command; do not call a write endpoint")
+    # Root output flags are accepted after the command too; SUPPRESS keeps the root value when omitted here.
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="same as root --json")
+    p.add_argument("--compact", action="store_true", default=argparse.SUPPRESS, help="same as root --compact: one-line JSON")
+    p.add_argument("--output", metavar="FILE", default=argparse.SUPPRESS, help="same as root --output: write final output to FILE")
+    p.add_argument("--json-errors", action="store_true", default=argparse.SUPPRESS, help="same as root --json-errors")
     return p
 
 def add_payload(p):
@@ -99,7 +104,6 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
     p = parser(sub, "pricing", "Set the local estimated USD per audio hour used by dry-run and usage. This is not an AssemblyAI quote.")
     p.add_argument("usd_per_audio_hour", type=float, help="your chosen estimated USD per audio hour")
     p = parser(sub, "schema", "Print a machine-readable capability manifest for coding agents and tool runners.")
-    p.add_argument("--compact", action="store_true", default=argparse.SUPPRESS, help="accepted after command too; output one JSON line")
 
     args = root.parse_args()
     if args.json_errors: __import__("os").environ["AAI_JSON_ERRORS"] = "1"
@@ -110,7 +114,7 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
     is_write = args.command in write_commands or (args.command == "request" and args.method.upper() not in ("GET", "HEAD")) or (args.command == "exports" and args.run)
     if args.dry_run and args.command not in ("transcribe", "batch") and is_write:
         result = {"ok": True, "dry_run": True, "command": args.command, "action": "No network write was made.", "next_step": "Remove --dry-run to execute after reviewing this command's arguments."}
-        emit(result, compact=args.compact, output=getattr(args, "output", None), json_mode=args.json)
+        emit(result, compact=args.compact, output=args.output, json_mode=args.json)
         return
     if args.command == "transcribe":
         if args.source.startswith(("http://", "https://", "-")):
@@ -143,5 +147,5 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
             data["messages"] = [{"role": item.split(":", 1)[0], "content": (__import__("sys").stdin.read() if item.split(":", 1)[1] == "-" else item.split(":", 1)[1])} for item in args.message]
         result = request("POST", "/v1/chat/completions", data, base_url="https://llm-gateway.eu.assemblyai.com" if args.region == "eu" else "https://llm-gateway.assemblyai.com")
     else: result = request(args.method.upper(), args.path, body(args) if (args.params or args.set) else None, query=dict(item.split("=", 1) for item in args.query), base_url=base(args.region))
-    emit(result, compact=args.compact, output=getattr(args, "output", None), json_mode=args.json)
+    emit(result, compact=args.compact, output=args.output, json_mode=args.json)
 if __name__ == "__main__": main()
