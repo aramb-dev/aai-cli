@@ -11,6 +11,7 @@ DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "aai"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "aai" / "config.json"
 DB = DATA_HOME / "usage.sqlite3"
+PRICING_NOTE = "Run `aai pricing <usd_per_audio_hour>` to enable estimates."
 MEDIA_EXTS = {".mp3", ".wav", ".m4a", ".mp4", ".webm", ".ogg", ".flac", ".aac", ".aiff", ".mov"}
 
 def config():
@@ -64,7 +65,7 @@ def record(source, digest, result, seconds, cache_hit, request_body):
 
 def preview(path, request_body):
     seconds = duration(path); rate = config().get("estimated_usd_per_audio_hour")
-    return {"source": str(path), "seconds": seconds, "minutes": round(seconds / 60, 3) if seconds is not None else None, "estimated_usd": round(seconds / 3600 * rate, 4) if seconds is not None and isinstance(rate, (int, float)) else None, "pricing_note": None if isinstance(rate, (int, float)) else f"Set estimated_usd_per_audio_hour in {CONFIG} to enable estimates.", "request": request_body}
+    return {"source": str(path), "seconds": seconds, "minutes": round(seconds / 60, 3) if seconds is not None else None, "estimated_usd": round(seconds / 3600 * rate, 4) if seconds is not None and isinstance(rate, (int, float)) else None, "pricing_note": None if isinstance(rate, (int, float)) else PRICING_NOTE, "request": request_body}
 
 def one(path, request_body, region="global", wait=True, cache=True, dry_run=False, progress=True, interval=3):
     path = Path(path).expanduser()
@@ -103,7 +104,7 @@ def usage(args):
         # Cache hits are reported separately: they never reached the API, so they are not billed audio.
         count, seconds, cached, cost, hits = conn.execute("SELECT count(*), coalesce(sum(CASE WHEN cache_hit = 0 THEN seconds END),0), coalesce(sum(CASE WHEN cache_hit = 1 THEN seconds END),0), sum(CASE WHEN cache_hit = 0 THEN estimated_usd END), coalesce(sum(cache_hit),0) FROM transcriptions" + clause, params).fetchone()
     if count == hits: cost = 0.0  # nothing was submitted, so the cost is known to be zero
-    return {"month": args.month, "transcriptions": count, "audio_seconds": seconds, "audio_minutes": round(seconds / 60, 2), "estimated_usd": round(cost, 4) if cost is not None else None, "cache_hits": hits, "cached_audio_seconds": cached, "ledger": str(DB), "pricing_note": None if cost is not None else f"Set estimated_usd_per_audio_hour in {CONFIG} to calculate spend."}
+    return {"month": args.month, "transcriptions": count, "audio_seconds": seconds, "audio_minutes": round(seconds / 60, 2), "estimated_usd": round(cost, 4) if cost is not None else None, "cache_hits": hits, "cached_audio_seconds": cached, "ledger": str(DB), "pricing_note": None if cost is not None else PRICING_NOTE}
 
 def doctor():
     result = request("GET", "/v2/transcript", query={"limit": 1})
