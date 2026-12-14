@@ -128,7 +128,7 @@ aai doctor
 
 Missing optional tools are warnings and leave `ok: true`. A rejected key or an unparseable config file sets `ok: false` and a non-zero exit (10 or 14 for the key, 12 for the file). The JSON keeps the earlier fields (`ok`, `api_key`, `cache`, `ledger`, `pricing_config`, `api_response`) and adds `checks`, `config` and `version`.
 
-Do **not** put the permanent key into browser code, mobile code, repositories, or command-line arguments. Use `aai token` to mint a short-lived Streaming v3 token for browser/mobile clients. Rotate the current key because it was pasted into chat.
+Do **not** put the permanent key into browser code, mobile code, repositories, or command-line arguments. Use `aai token` to mint a short-lived Streaming v3 token for browser/mobile clients.
 
 ---
 
