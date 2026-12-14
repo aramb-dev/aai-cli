@@ -5,6 +5,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 API = "https://api.assemblyai.com"
+# One JSON file holds user defaults; TOML would need tomllib (3.11+) or a dependency.
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "aai" / "config.json"
 
 def fail(message, exit_code=15, retryable=False, next_step="Inspect the error and command arguments, then retry only if appropriate."):
     """Exit with deterministic codes and an agent-parseable diagnostic when piped."""
@@ -15,9 +17,18 @@ def fail(message, exit_code=15, retryable=False, next_step="Inspect the error an
         print(f"aai: {message}\nnext: {next_step} (exit {exit_code})", file=sys.stderr)
     raise SystemExit(exit_code)
 
+def read_config(path=None):
+    """Return (settings, error) without exiting, so `doctor` and `config` can report a broken file."""
+    path = path or CONFIG
+    if not path.exists(): return {}, None
+    try: data = json.loads(path.read_text())
+    except (OSError, ValueError) as exc: return {}, f"cannot read {path}: {exc}"
+    return (data, None) if isinstance(data, dict) else ({}, f"{path} must contain a JSON object")
+
 def api_key():
-    value = os.environ.get("ASSEMBLYAI_API_KEY")
-    if not value: fail("ASSEMBLYAI_API_KEY is not set", 10, False, "Set the key, then run `aai doctor`.")
+    # The environment wins; the config file is only a fallback.
+    value = os.environ.get("ASSEMBLYAI_API_KEY") or read_config()[0].get("api_key")
+    if not value or not isinstance(value, str): fail("ASSEMBLYAI_API_KEY is not set", 10, False, "Export ASSEMBLYAI_API_KEY (or run `aai config set api_key -`), then run `aai doctor`.")
     return value
 
 def json_arg(value):
@@ -33,6 +44,10 @@ def body(args):
         for part in key.split(".")[:-1]: target = target.setdefault(part, {})
         try: target[key.split(".")[-1]] = json.loads(value)
         except json.JSONDecodeError: target[key.split(".")[-1]] = value
+    # Config-file defaults (e.g. speech_models) fill only what the user left unset.
+    for key, value in (getattr(args, "defaults", None) or {}).items():
+        if key == "speech_models" and "speech_model" in result: continue
+        result.setdefault(key, value)
     return result
 
 def base(region): return "https://api.eu.assemblyai.com" if region == "eu" else API
@@ -89,7 +104,8 @@ def emit(value, compact=False, output=None, json_mode=False, raw=False):
         simple = {k:v for k,v in value.items() if k not in ("text", "words", "utterances", "results") and not isinstance(v, (dict, list))}
         rendered = _table([{"field": k, "value": v} for k, v in simple.items()])
         if value.get("text"): rendered += "\n\nTranscript\n----------\n" + value["text"]
-        if isinstance(value.get("results"), list): rendered += "\n\nResults\n-------\n" + _table([{k:v for k,v in item.items() if not isinstance(v, (dict, list))} for item in value["results"]])
+        for name in ("results", "checks", "settings"):
+            if isinstance(value.get(name), list): rendered += f"\n\n{name.title()}\n{'-' * len(name)}\n" + _table([{k:v for k,v in item.items() if name == "settings" or not isinstance(v, (dict, list))} for item in value[name]])
     else: rendered = str(value).rstrip("\n") if raw else str(value)
     if output: Path(output).write_text(rendered + "\n")
     else: print(rendered)
