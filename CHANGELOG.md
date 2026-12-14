@@ -5,10 +5,10 @@ All notable changes to aai-cli. The format follows [Keep a Changelog](https://ke
 ## Unreleased
 
 ### Added
-- `batch --output-dir DIR` writes one file per source (`DYK-021.json`, `.txt`, `.srt` or `.vtt`) under DIR, mirroring the input folders so equal names in different folders don't collide. stdout keeps the summary, with metadata only per file.
+- `batch --output-dir DIR` writes one file per source (`DYK-021.json`, `.txt`, `.srt` or `.vtt`) under DIR, mirroring the input folders so equal names in different folders don't collide. Same-stem files in one folder keep their extension (`clip.mp3.json`); a write failure is recorded as `export_error` and the batch continues. stdout keeps the summary, with metadata only per file.
 - `--format json|text|srt|vtt` on `transcribe` and `batch`. `aai transcribe x.mp3 --format text` prints only the transcript text.
 - `--fields text,words,...` on `transcribe` and `batch` keeps only those fields plus `id`, `status`, `error` and `cache_hit`, and drops nulls.
-- `-q/--quiet` on `transcribe` and `batch` hides progress on stderr.
+- `-q/--quiet` on `transcribe` and `batch` hides progress on stderr; transcript errors are still reported.
 - The batch summary reports `cache_hits` and `output_dir`, and stderr shows one result line per file: completed, cache hit, or error.
 
 ### Changed

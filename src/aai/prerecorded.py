@@ -21,7 +21,8 @@ def submit(args):
             last_status = status
         time.sleep(args.interval)
         result = request("GET", f"/v2/transcript/{result['id']}", base_url=base(args.region))
-    if not quiet: print(f"aai: transcript {result['id']} {result.get('status')}", file=sys.stderr)
+    # --quiet hides progress, not failures; batch passes report_errors=False because it reports each file itself.
+    if not quiet or (result.get("status") == "error" and getattr(args, "report_errors", True)): print(f"aai: transcript {result['id']} {result.get('status')}" + (f": {result.get('error')}" if result.get("status") == "error" else ""), file=sys.stderr)
     return result
 
 def transcript(args):

@@ -247,7 +247,7 @@ aai batch ~/projects/AnyProject/media --glob '**/*.mp3' --dry-run
 
 ### Batch transcription
 
-`batch` is project-agnostic: point it at any directory. It filters known media extensions, processes deterministically one file at a time, uses the shared cache, and returns one JSON summary with `count`, `completed`, `cache_hits`, `failed` and per-file results. On stderr it prints `[i/n] path` and then one result line per file (`completed in 12s`, `completed (cache hit)`, `error: ...`); `--quiet` turns that off.
+`batch` is project-agnostic: point it at any directory. It filters known media extensions, processes deterministically one file at a time, uses the shared cache, and returns one JSON summary with `count`, `completed`, `cache_hits`, `failed` and per-file results. On stderr it prints `[i/n] path` and then one result line per file (`completed in 12s`, `completed (cache hit)`, `error: ...`); `--quiet` turns that off, except for errors, which still get one line each.
 
 ```sh
 # All supported media recursively
@@ -268,7 +268,7 @@ aai batch ./productions --output-dir out --format text
 aai batch ./productions --output-dir out --format srt
 ```
 
-`--output-dir DIR` writes one file per completed source, named after its stem, under DIR with the input folder layout mirrored so clips with the same name in different folders never overwrite each other. The file follows `--format` (`json`, `text`, `srt`, `vtt`) and, for JSON, `--fields`. With `--output-dir`, the stdout summary keeps only per-file metadata (`source`, `id`, `status`, `error`, `cache_hit`, `output`). Without it, `--fields` or `--format text` slims each result in the summary; srt/vtt need `--output-dir`. Sources in the summary are relative to the scanned directory.
+`--output-dir DIR` writes one file per completed source, named after its stem, under DIR with the input folder layout mirrored so clips with the same name in different folders never overwrite each other. Two files with the same stem in one folder (`clip.mp3`, `clip.wav`) keep their extension: `clip.mp3.json`, `clip.wav.json`. If a file can't be written, that result gets an `export_error`, counts as failed, and the batch carries on. The file follows `--format` (`json`, `text`, `srt`, `vtt`) and, for JSON, `--fields`. With `--output-dir`, the stdout summary keeps only per-file metadata (`source`, `id`, `status`, `error`, `cache_hit`, `output`). Without it, `--fields` or `--format text` slims each result in the summary; srt/vtt need `--output-dir`. Sources in the summary are relative to the scanned directory.
 
 Sequential execution is intentional: it gives predictable spend, avoids accidental rate spikes, and makes a failure attributable to one file. Re-run the same command to resume: completed equivalent files are cache hits.
 

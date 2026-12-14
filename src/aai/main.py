@@ -134,7 +134,7 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
             queued = interactive.queue_exports(result, args.source, args.exports, args.out_dir, args.region)
             if queued: result["_aai_pending_exports"] = queued
         if not args.dry_run and args.format != "json": return emit(batteries.render(result, args.format, args.region), output=args.output, raw=True)
-        if args.fields: result = batteries.slim(result, args.fields)
+        if args.fields and not args.dry_run: result = batteries.slim(result, args.fields)
     elif args.command == "submit": result = prerecorded.submit(args)
     elif args.command == "upload": result = prerecorded.upload(args.file, args.region)
     elif args.command in ("get", "list", "delete", "export", "search"): result = prerecorded.transcript(args)

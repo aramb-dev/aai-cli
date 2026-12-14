@@ -73,7 +73,7 @@ def slim(result, fields=()):
     if not isinstance(result, dict) or result.get("action") == "dry_run" or result.get("ok") is False: return result
     meta = result.get("_aai") or {}
     shaped = {**({"source": meta["source"]} if "source" in meta else {}), **{k: result[k] for k in KEEP if result.get(k) is not None}}
-    shaped.update({k: meta[k] for k in ("cache_hit", "output") if k in meta})
+    shaped.update({k: meta[k] for k in ("cache_hit", "output", "export_error") if k in meta})
     return {**shaped, **{k: result[k] for k in fields if result.get(k) is not None}}
 
 def render(result, fmt, region="global"):
@@ -81,7 +81,7 @@ def render(result, fmt, region="global"):
     if result.get("status") != "completed": fail(f"transcript {result.get('id')} is {result.get('status')}: {result.get('error') or 'not completed'}", 15, False, "Use --format json to inspect the job, or wait for it to complete.")
     return (result.get("text") or "") if fmt == "text" else request("GET", f"/v2/transcript/{result['id']}/{fmt}", base_url=base(region), binary=True).decode()
 
-def one(path, request_body, region="global", wait=True, cache=True, dry_run=False, progress=True, interval=3):
+def one(path, request_body, region="global", wait=True, cache=True, dry_run=False, progress=True, interval=3, report_errors=True):
     path = Path(path).expanduser()
     if not path.is_file(): fail(f"not a file: {path}")
     info = preview(path, request_body)
@@ -94,7 +94,7 @@ def one(path, request_body, region="global", wait=True, cache=True, dry_run=Fals
         record(path, digest, hit, info["seconds"], True, request_body)
         return hit
     if progress: print(f"aai: submitting {path.name}", file=sys.stderr)
-    args = SimpleNamespace(source=str(path), region=region, params=json.dumps(request_body), set=[], wait=wait, interval=interval, quiet=not progress)
+    args = SimpleNamespace(source=str(path), region=region, params=json.dumps(request_body), set=[], wait=wait, interval=interval, quiet=not progress, report_errors=report_errors)
     result = prerecorded.submit(args)
     result["_aai"] = {"cache_hit": False, "cache_key": cache_key}
     if result.get("status") == "completed": cache_put(cache_key, result)
@@ -107,22 +107,27 @@ def batch(args):
     out = Path(args.output_dir).expanduser() if args.output_dir else None
     if args.format in ("srt", "vtt") and not out: fail(f"batch --format {args.format} needs --output-dir", 12, False, "Add --output-dir DIR, or use --format json|text.")
     request_body = body(args); paths = sorted(p for p in root.glob(args.glob) if p.is_file() and p.suffix.lower() in MEDIA_EXTS)
-    results = []
+    # clip.mp3 and clip.wav in one folder would both export clip.json; those keep their extension (clip.mp3.json).
+    stems = [(p.parent, p.stem) for p in paths]; results = []
     for index, path in enumerate(paths, 1):
         rel, started = path.relative_to(root), time.monotonic()
         if not args.quiet: print(f"aai: [{index}/{len(paths)}] {rel}", file=sys.stderr)
         try:
-            item = one(path, request_body, args.region, args.wait, args.cache, args.dry_run, False, args.interval)
+            item = one(path, request_body, args.region, args.wait, args.cache, args.dry_run, False, args.interval, report_errors=False)
             if "_aai" in item: item["_aai"]["source"] = str(rel)
+            elif item.get("action") == "dry_run": item["source"] = str(rel)
             # Mirror the input layout under --output-dir so equal stems in different folders never collide.
             if out and item.get("status") == "completed":
-                item["_aai"]["output"] = interactive.save_exports(slim(item, args.fields) if args.fields and args.format == "json" else item, str(path), [args.format], out / rel.parent, args.region)[args.format]
+                try: item["_aai"]["output"] = interactive.save_exports(slim(item, args.fields) if args.fields and args.format == "json" else item, str(path), [args.format], out / rel.parent, args.region, stem=path.name if stems.count((path.parent, path.stem)) > 1 else None)[args.format]
+                except OSError as exc: item["_aai"]["export_error"] = str(exc)
         except SystemExit as exc: item = {"source": str(rel), "ok": False, "exit_code": exc.code}
         results.append(item)
-        if not args.quiet and not args.dry_run: print(f"aai: [{index}/{len(paths)}] {outcome(item, time.monotonic() - started)}", file=sys.stderr)
+        # --quiet hides progress, never problems: errors still get their one line.
+        problem = item.get("ok") is False or item.get("status") == "error" or "export_error" in (item.get("_aai") or {})
+        if (problem or not args.quiet) and not args.dry_run: print(f"aai: [{index}/{len(paths)}] {f'{rel}: ' if args.quiet else ''}{outcome(item, time.monotonic() - started)}", file=sys.stderr)
     # With --output-dir the content is in the files, so stdout carries only per-file metadata.
     shaped = [slim(item) if out else slim(item, ["text"] if args.format == "text" else args.fields) if args.fields or args.format != "json" else item for item in results]
-    return {"directory": str(root), "glob": args.glob, "output_dir": str(out) if out else None, "count": len(paths), "completed": sum(1 for item in results if item.get("status") == "completed"), "cache_hits": sum(1 for item in results if (item.get("_aai") or {}).get("cache_hit")), "failed": sum(1 for item in results if item.get("ok") is False or item.get("status") == "error"), "results": shaped}
+    return {"directory": str(root), "glob": args.glob, "output_dir": str(out) if out else None, "count": len(paths), "completed": sum(1 for item in results if item.get("status") == "completed"), "cache_hits": sum(1 for item in results if (item.get("_aai") or {}).get("cache_hit")), "failed": sum(1 for item in results if item.get("ok") is False or item.get("status") == "error" or "export_error" in (item.get("_aai") or {})), "results": shaped}
 
 def outcome(item, seconds):
     """One stderr line per batch file: completed / cache hit / error, plus where it was written."""
@@ -132,7 +137,7 @@ def outcome(item, seconds):
     elif meta.get("cache_hit"): text = "completed (cache hit)"
     elif item.get("status") == "completed": text = f"completed in {seconds:.0f}s"
     else: text = f"{item.get('status')} ({item.get('id')})"
-    return text + (f" -> {meta['output']}" if meta.get("output") else "")
+    return text + (f" -> {meta['output']}" if meta.get("output") else "") + (f"; export failed: {meta['export_error']}" if meta.get("export_error") else "")
 
 def usage(args):
     clause, params = ("", []) if not args.month else (" WHERE at LIKE ?", [args.month + "%"])
