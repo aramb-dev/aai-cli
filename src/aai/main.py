@@ -31,6 +31,11 @@ def add_payload(p):
     p.add_argument("--params", metavar="JSON|@FILE", help="complete JSON request object; @path reads a JSON file")
     p.add_argument("--set", action="append", default=[], metavar="KEY=JSON", help="set/override any JSON field; repeatable; supports dotted nested keys")
 
+def add_shape(p, what):
+    p.add_argument("--format", choices=["json", "text", "srt", "vtt"], default="json", help=f"{what}: full JSON (default), plain transcript text, or srt/vtt captions")
+    p.add_argument("--fields", type=lambda value: [f for f in value.split(",") if f], default=[], metavar="A,B", help="JSON only: keep just these transcript fields (plus id, status, error, cache_hit) and drop nulls, e.g. text,words,utterances")
+    p.add_argument("-q", "--quiet", action="store_true", help="no progress lines on stderr (errors are still reported)")
+
 def stt(sub, name, description, optional_source=False):
     p = parser(sub, name, description + "\n\n" + ALL_FIELDS)
     p.add_argument("source", nargs="?" if optional_source else None, help="local audio/video path (uploaded as raw binary), or http(s) media URL")
@@ -65,6 +70,7 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
     p.add_argument("--export", dest="exports", action="append", choices=["json", "text", "srt", "vtt", "paragraphs", "sentences"], default=[], help="save completed result beside input; repeatable")
     p.add_argument("--out-dir", help="directory for --export files (default: input directory; URLs use current directory)")
     cache = p.add_mutually_exclusive_group(); cache.add_argument("--cache", dest="cache", action="store_true", default=True, help="reuse/store completed local-file transcript cache (default)"); cache.add_argument("--no-cache", dest="cache", action="store_false", help="always submit local audio again")
+    add_shape(p, "stdout format")
     stt(sub, "submit", "Async pre-recorded STT: upload/submit media and print queued job immediately.")
 
     p = parser(sub, "upload", "Upload a local media file and return AssemblyAI's temporary upload_url.")
@@ -98,6 +104,7 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
     p.add_argument("url", help="WebSocket URL, e.g. wss://agents.assemblyai.com/v1/ws"); p.add_argument("--query", action="append", default=[], metavar="KEY=VALUE", help="URL query parameter; repeatable"); p.add_argument("--stdin-json", action="store_true", help="send newline-delimited JSON protocol events from stdin")
     p = parser(sub, "batch", "Transcribe every supported audio/video file under a directory with one shared config, content-hash cache, dry-run, progress, and usage ledger.\n\nExample: aai batch ~/projects/Any/media --glob '**/*.mp3' --wait --set speaker_labels=true\n" + ALL_FIELDS)
     p.add_argument("directory", help="directory to scan recursively or non-recursively according to --glob"); p.add_argument("--glob", default="**/*", help="path glob relative to directory (default: %(default)s)"); p.add_argument("--region", choices=["global", "eu"], default="global", help="endpoint data residency"); wait = p.add_mutually_exclusive_group(); wait.add_argument("--wait", dest="wait", action="store_true", default=True, help="wait for each result before next file (default)"); wait.add_argument("--no-wait", dest="wait", action="store_false", help="submit every file and return queued jobs"); p.add_argument("--interval", type=float, default=3, help="seconds between polling requests (default: %(default)s)"); cache = p.add_mutually_exclusive_group(); cache.add_argument("--cache", dest="cache", action="store_true", default=True, help="reuse completed content/config cache (default)"); cache.add_argument("--no-cache", dest="cache", action="store_false", help="always submit matching local files again"); add_payload(p)
+    p.add_argument("--output-dir", metavar="DIR", help="write one file per source (<stem>.json/.txt/.srt/.vtt per --format) under DIR, mirroring the input folders; stdout keeps only the summary"); add_shape(p, "per-file format")
     p = parser(sub, "usage", "Report the local SQLite transcription ledger across every project. Only records calls made through aai.")
     p.add_argument("--month", help="ISO month filter, e.g. 2026-09; default: all recorded history")
     p = parser(sub, "doctor", "Validate ASSEMBLYAI_API_KEY against the API before a batch; does not transcribe audio.")
@@ -119,13 +126,15 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
     if args.command == "transcribe":
         if args.source.startswith(("http://", "https://", "-")):
             result = ({"ok": True, "dry_run": True, "source": args.source, "request": body(args), "action": "No upload or transcript submission was made; remote/stdin duration and cache key cannot be determined locally."} if args.dry_run else prerecorded.submit(args))
-        else: result = batteries.one(args.source, body(args), args.region, args.wait, args.cache, args.dry_run, interval=args.interval)
+        else: result = batteries.one(args.source, body(args), args.region, args.wait, args.cache, args.dry_run, progress=not args.quiet, interval=args.interval)
         if not args.dry_run and args.wait:
             written = interactive.save_exports(result, args.source, args.exports, args.out_dir, args.region)
             if written: result["_aai_exports"] = written
         elif not args.dry_run and args.exports:
             queued = interactive.queue_exports(result, args.source, args.exports, args.out_dir, args.region)
             if queued: result["_aai_pending_exports"] = queued
+        if not args.dry_run and args.format != "json": return emit(batteries.render(result, args.format, args.region), output=args.output, raw=True)
+        if args.fields: result = batteries.slim(result, args.fields)
     elif args.command == "submit": result = prerecorded.submit(args)
     elif args.command == "upload": result = prerecorded.upload(args.file, args.region)
     elif args.command in ("get", "list", "delete", "export", "search"): result = prerecorded.transcript(args)

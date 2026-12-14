@@ -79,9 +79,9 @@ def _table(rows):
     divider = "-+-".join("-" * width for width in widths)
     return heading + "\n" + divider + "\n" + "\n".join(" | ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)) for row in cells)
 
-def emit(value, compact=False, output=None, json_mode=False):
-    """TTY => readable tables; non-TTY/--json => one clean JSON object."""
-    machine = json_mode or compact or not sys.stdout.isatty() or bool(output)
+def emit(value, compact=False, output=None, json_mode=False, raw=False):
+    """TTY => readable tables; non-TTY/--json => one clean JSON object; raw => the string as-is."""
+    machine = not raw and (json_mode or compact or not sys.stdout.isatty() or bool(output))
     if machine:
         rendered = json.dumps(value, ensure_ascii=False, separators=(",", ":")) if compact or not sys.stdout.isatty() else json.dumps(value, indent=2, ensure_ascii=False)
     elif isinstance(value, list) and all(isinstance(item, dict) for item in value): rendered = _table(value)
@@ -90,6 +90,6 @@ def emit(value, compact=False, output=None, json_mode=False):
         rendered = _table([{"field": k, "value": v} for k, v in simple.items()])
         if value.get("text"): rendered += "\n\nTranscript\n----------\n" + value["text"]
         if isinstance(value.get("results"), list): rendered += "\n\nResults\n-------\n" + _table([{k:v for k,v in item.items() if not isinstance(v, (dict, list))} for item in value["results"]])
-    else: rendered = str(value)
+    else: rendered = str(value).rstrip("\n") if raw else str(value)
     if output: Path(output).write_text(rendered + "\n")
     else: print(rendered)

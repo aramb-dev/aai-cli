@@ -3,8 +3,8 @@ import hashlib, json, os, shutil, sqlite3, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from .core import api_key, body, fail, request
-from . import prerecorded
+from .core import api_key, base, body, fail, request
+from . import interactive, prerecorded
 
 # XDG locations keep user data out of the installed package and out of source control.
 DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "aai"
@@ -12,6 +12,7 @@ CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "aai"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "aai" / "config.json"
 DB = DATA_HOME / "usage.sqlite3"
 PRICING_NOTE = "Run `aai pricing <usd_per_audio_hour>` to enable estimates."
+KEEP = ("id", "status", "error")
 MEDIA_EXTS = {".mp3", ".wav", ".m4a", ".mp4", ".webm", ".ogg", ".flac", ".aac", ".aiff", ".mov"}
 
 def config():
@@ -67,6 +68,19 @@ def preview(path, request_body):
     seconds = duration(path); rate = config().get("estimated_usd_per_audio_hour")
     return {"source": str(path), "seconds": seconds, "minutes": round(seconds / 60, 3) if seconds is not None else None, "estimated_usd": round(seconds / 3600 * rate, 4) if seconds is not None and isinstance(rate, (int, float)) else None, "pricing_note": None if isinstance(rate, (int, float)) else PRICING_NOTE, "request": request_body}
 
+def slim(result, fields=()):
+    """Keep source/id/status/error, the cache marker, the output path and the named fields; drop nulls."""
+    if not isinstance(result, dict) or result.get("action") == "dry_run" or result.get("ok") is False: return result
+    meta = result.get("_aai") or {}
+    shaped = {**({"source": meta["source"]} if "source" in meta else {}), **{k: result[k] for k in KEEP if result.get(k) is not None}}
+    shaped.update({k: meta[k] for k in ("cache_hit", "output") if k in meta})
+    return {**shaped, **{k: result[k] for k in fields if result.get(k) is not None}}
+
+def render(result, fmt, region="global"):
+    """Plain transcript text, or srt/vtt captions fetched for a completed transcript."""
+    if result.get("status") != "completed": fail(f"transcript {result.get('id')} is {result.get('status')}: {result.get('error') or 'not completed'}", 15, False, "Use --format json to inspect the job, or wait for it to complete.")
+    return (result.get("text") or "") if fmt == "text" else request("GET", f"/v2/transcript/{result['id']}/{fmt}", base_url=base(region), binary=True).decode()
+
 def one(path, request_body, region="global", wait=True, cache=True, dry_run=False, progress=True, interval=3):
     path = Path(path).expanduser()
     if not path.is_file(): fail(f"not a file: {path}")
@@ -80,7 +94,7 @@ def one(path, request_body, region="global", wait=True, cache=True, dry_run=Fals
         record(path, digest, hit, info["seconds"], True, request_body)
         return hit
     if progress: print(f"aai: submitting {path.name}", file=sys.stderr)
-    args = SimpleNamespace(source=str(path), region=region, params=json.dumps(request_body), set=[], wait=wait, interval=interval)
+    args = SimpleNamespace(source=str(path), region=region, params=json.dumps(request_body), set=[], wait=wait, interval=interval, quiet=not progress)
     result = prerecorded.submit(args)
     result["_aai"] = {"cache_hit": False, "cache_key": cache_key}
     if result.get("status") == "completed": cache_put(cache_key, result)
@@ -90,13 +104,35 @@ def one(path, request_body, region="global", wait=True, cache=True, dry_run=Fals
 def batch(args):
     root = Path(args.directory).expanduser()
     if not root.is_dir(): fail(f"not a directory: {root}")
+    out = Path(args.output_dir).expanduser() if args.output_dir else None
+    if args.format in ("srt", "vtt") and not out: fail(f"batch --format {args.format} needs --output-dir", 12, False, "Add --output-dir DIR, or use --format json|text.")
     request_body = body(args); paths = sorted(p for p in root.glob(args.glob) if p.is_file() and p.suffix.lower() in MEDIA_EXTS)
     results = []
     for index, path in enumerate(paths, 1):
-        print(f"aai: [{index}/{len(paths)}] {path.name}", file=sys.stderr)
-        try: results.append(one(path, request_body, args.region, args.wait, args.cache, args.dry_run, False, args.interval))
-        except SystemExit as exc: results.append({"source": str(path), "ok": False, "exit_code": exc.code})
-    return {"directory": str(root), "glob": args.glob, "count": len(paths), "completed": sum(1 for item in results if item.get("status") == "completed"), "failed": sum(1 for item in results if item.get("ok") is False or item.get("status") == "error"), "results": results}
+        rel, started = path.relative_to(root), time.monotonic()
+        if not args.quiet: print(f"aai: [{index}/{len(paths)}] {rel}", file=sys.stderr)
+        try:
+            item = one(path, request_body, args.region, args.wait, args.cache, args.dry_run, False, args.interval)
+            if "_aai" in item: item["_aai"]["source"] = str(rel)
+            # Mirror the input layout under --output-dir so equal stems in different folders never collide.
+            if out and item.get("status") == "completed":
+                item["_aai"]["output"] = interactive.save_exports(slim(item, args.fields) if args.fields and args.format == "json" else item, str(path), [args.format], out / rel.parent, args.region)[args.format]
+        except SystemExit as exc: item = {"source": str(rel), "ok": False, "exit_code": exc.code}
+        results.append(item)
+        if not args.quiet and not args.dry_run: print(f"aai: [{index}/{len(paths)}] {outcome(item, time.monotonic() - started)}", file=sys.stderr)
+    # With --output-dir the content is in the files, so stdout carries only per-file metadata.
+    shaped = [slim(item) if out else slim(item, ["text"] if args.format == "text" else args.fields) if args.fields or args.format != "json" else item for item in results]
+    return {"directory": str(root), "glob": args.glob, "output_dir": str(out) if out else None, "count": len(paths), "completed": sum(1 for item in results if item.get("status") == "completed"), "cache_hits": sum(1 for item in results if (item.get("_aai") or {}).get("cache_hit")), "failed": sum(1 for item in results if item.get("ok") is False or item.get("status") == "error"), "results": shaped}
+
+def outcome(item, seconds):
+    """One stderr line per batch file: completed / cache hit / error, plus where it was written."""
+    meta = item.get("_aai") or {}
+    if item.get("ok") is False: text = f"failed (exit {item.get('exit_code')})"
+    elif item.get("status") == "error": text = f"error: {item.get('error')}"
+    elif meta.get("cache_hit"): text = "completed (cache hit)"
+    elif item.get("status") == "completed": text = f"completed in {seconds:.0f}s"
+    else: text = f"{item.get('status')} ({item.get('id')})"
+    return text + (f" -> {meta['output']}" if meta.get("output") else "")
 
 def usage(args):
     clause, params = ("", []) if not args.month else (" WHERE at LIKE ?", [args.month + "%"])
