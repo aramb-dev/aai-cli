@@ -56,12 +56,12 @@ def process_pending(wait=False, interval=3):
     if wait or processed: _save_pending([{k:v for k,v in item.items() if k != "status"} for item in remaining])
     return {"pending_file": str(PENDING), "pending": remaining, "processed": processed}
 
-def save_exports(result, source, kinds, output_dir, region):
+def save_exports(result, source, kinds, output_dir, region, stem=None):
     """Write post-completion exports next to local input, or to --out-dir."""
     if not kinds or result.get("status") != "completed": return {}
     directory = Path(output_dir).expanduser() if output_dir else (Path(source).expanduser().parent if not source.startswith(("http://", "https://")) else Path.cwd())
     directory.mkdir(parents=True, exist_ok=True)
-    stem = Path(source).stem if not source.startswith(("http://", "https://")) else result["id"]
+    stem = stem or (Path(source).stem if not source.startswith(("http://", "https://")) else result["id"])
     written = {}
     for kind in kinds:
         path = directory / f"{stem}.{ 'txt' if kind == 'text' else kind }"

@@ -13,15 +13,16 @@ def submit(args):
     data["audio_url"] = args.source if args.source.startswith(("http://", "https://")) else upload(args.source, args.region)["upload_url"]
     result = request("POST", "/v2/transcript", data, base_url=base(args.region))
     if not getattr(args, "wait", False): return result
-    last_status = None
+    last_status, quiet = None, getattr(args, "quiet", False)
     while result.get("status") not in ("completed", "error"):
         status = result.get("status", "unknown")
-        if status != last_status:
+        if status != last_status and not quiet and sys.stderr.isatty():
             print(f"aai: transcript {result['id']} is {status}; polling every {args.interval:g}s", file=sys.stderr)
             last_status = status
         time.sleep(args.interval)
         result = request("GET", f"/v2/transcript/{result['id']}", base_url=base(args.region))
-    print(f"aai: transcript {result['id']} {result.get('status')}", file=sys.stderr)
+    # --quiet hides progress, not failures; batch passes report_errors=False because it reports each file itself.
+    if not quiet or (result.get("status") == "error" and getattr(args, "report_errors", True)): print(f"aai: transcript {result['id']} {result.get('status')}" + (f": {result.get('error')}" if result.get("status") == "error" else ""), file=sys.stderr)
     return result
 
 def transcript(args):

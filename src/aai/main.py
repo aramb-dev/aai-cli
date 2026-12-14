@@ -20,11 +20,21 @@ def version():
 def parser(sub, name, description):
     p = sub.add_parser(name, description=description, formatter_class=FMT, help=description.split("\n", 1)[0])
     p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS, help="preview this write command; do not call a write endpoint")
+    # Root output flags are accepted after the command too; SUPPRESS keeps the root value when omitted here.
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="same as root --json")
+    p.add_argument("--compact", action="store_true", default=argparse.SUPPRESS, help="same as root --compact: one-line JSON")
+    p.add_argument("--output", metavar="FILE", default=argparse.SUPPRESS, help="same as root --output: write final output to FILE")
+    p.add_argument("--json-errors", action="store_true", default=argparse.SUPPRESS, help="same as root --json-errors")
     return p
 
 def add_payload(p):
     p.add_argument("--params", metavar="JSON|@FILE", help="complete JSON request object; @path reads a JSON file")
     p.add_argument("--set", action="append", default=[], metavar="KEY=JSON", help="set/override any JSON field; repeatable; supports dotted nested keys")
+
+def add_shape(p, what):
+    p.add_argument("--format", choices=["json", "text", "srt", "vtt"], default="json", help=f"{what}: full JSON (default), plain transcript text, or srt/vtt captions")
+    p.add_argument("--fields", type=lambda value: [f for f in value.split(",") if f], default=[], metavar="A,B", help="JSON only: keep just these transcript fields (plus id, status, error, cache_hit) and drop nulls, e.g. text,words,utterances")
+    p.add_argument("-q", "--quiet", action="store_true", help="no progress lines on stderr (errors are still reported)")
 
 def stt(sub, name, description, optional_source=False):
     p = parser(sub, name, description + "\n\n" + ALL_FIELDS)
@@ -60,6 +70,7 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
     p.add_argument("--export", dest="exports", action="append", choices=["json", "text", "srt", "vtt", "paragraphs", "sentences"], default=[], help="save completed result beside input; repeatable")
     p.add_argument("--out-dir", help="directory for --export files (default: input directory; URLs use current directory)")
     cache = p.add_mutually_exclusive_group(); cache.add_argument("--cache", dest="cache", action="store_true", default=True, help="reuse/store completed local-file transcript cache (default)"); cache.add_argument("--no-cache", dest="cache", action="store_false", help="always submit local audio again")
+    add_shape(p, "stdout format")
     stt(sub, "submit", "Async pre-recorded STT: upload/submit media and print queued job immediately.")
 
     p = parser(sub, "upload", "Upload a local media file and return AssemblyAI's temporary upload_url.")
@@ -93,13 +104,13 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
     p.add_argument("url", help="WebSocket URL, e.g. wss://agents.assemblyai.com/v1/ws"); p.add_argument("--query", action="append", default=[], metavar="KEY=VALUE", help="URL query parameter; repeatable"); p.add_argument("--stdin-json", action="store_true", help="send newline-delimited JSON protocol events from stdin")
     p = parser(sub, "batch", "Transcribe every supported audio/video file under a directory with one shared config, content-hash cache, dry-run, progress, and usage ledger.\n\nExample: aai batch ~/projects/Any/media --glob '**/*.mp3' --wait --set speaker_labels=true\n" + ALL_FIELDS)
     p.add_argument("directory", help="directory to scan recursively or non-recursively according to --glob"); p.add_argument("--glob", default="**/*", help="path glob relative to directory (default: %(default)s)"); p.add_argument("--region", choices=["global", "eu"], default="global", help="endpoint data residency"); wait = p.add_mutually_exclusive_group(); wait.add_argument("--wait", dest="wait", action="store_true", default=True, help="wait for each result before next file (default)"); wait.add_argument("--no-wait", dest="wait", action="store_false", help="submit every file and return queued jobs"); p.add_argument("--interval", type=float, default=3, help="seconds between polling requests (default: %(default)s)"); cache = p.add_mutually_exclusive_group(); cache.add_argument("--cache", dest="cache", action="store_true", default=True, help="reuse completed content/config cache (default)"); cache.add_argument("--no-cache", dest="cache", action="store_false", help="always submit matching local files again"); add_payload(p)
+    p.add_argument("--output-dir", metavar="DIR", help="write one file per source (<stem>.json/.txt/.srt/.vtt per --format) under DIR, mirroring the input folders; stdout keeps only the summary"); add_shape(p, "per-file format")
     p = parser(sub, "usage", "Report the local SQLite transcription ledger across every project. Only records calls made through aai.")
     p.add_argument("--month", help="ISO month filter, e.g. 2026-09; default: all recorded history")
     p = parser(sub, "doctor", "Validate ASSEMBLYAI_API_KEY against the API before a batch; does not transcribe audio.")
     p = parser(sub, "pricing", "Set the local estimated USD per audio hour used by dry-run and usage. This is not an AssemblyAI quote.")
     p.add_argument("usd_per_audio_hour", type=float, help="your chosen estimated USD per audio hour")
     p = parser(sub, "schema", "Print a machine-readable capability manifest for coding agents and tool runners.")
-    p.add_argument("--compact", action="store_true", default=argparse.SUPPRESS, help="accepted after command too; output one JSON line")
 
     args = root.parse_args()
     if args.json_errors: __import__("os").environ["AAI_JSON_ERRORS"] = "1"
@@ -110,18 +121,20 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
     is_write = args.command in write_commands or (args.command == "request" and args.method.upper() not in ("GET", "HEAD")) or (args.command == "exports" and args.run)
     if args.dry_run and args.command not in ("transcribe", "batch") and is_write:
         result = {"ok": True, "dry_run": True, "command": args.command, "action": "No network write was made.", "next_step": "Remove --dry-run to execute after reviewing this command's arguments."}
-        emit(result, compact=args.compact, output=getattr(args, "output", None), json_mode=args.json)
+        emit(result, compact=args.compact, output=args.output, json_mode=args.json)
         return
     if args.command == "transcribe":
         if args.source.startswith(("http://", "https://", "-")):
             result = ({"ok": True, "dry_run": True, "source": args.source, "request": body(args), "action": "No upload or transcript submission was made; remote/stdin duration and cache key cannot be determined locally."} if args.dry_run else prerecorded.submit(args))
-        else: result = batteries.one(args.source, body(args), args.region, args.wait, args.cache, args.dry_run, interval=args.interval)
+        else: result = batteries.one(args.source, body(args), args.region, args.wait, args.cache, args.dry_run, progress=not args.quiet, interval=args.interval)
         if not args.dry_run and args.wait:
             written = interactive.save_exports(result, args.source, args.exports, args.out_dir, args.region)
             if written: result["_aai_exports"] = written
         elif not args.dry_run and args.exports:
             queued = interactive.queue_exports(result, args.source, args.exports, args.out_dir, args.region)
             if queued: result["_aai_pending_exports"] = queued
+        if not args.dry_run and args.format != "json": return emit(batteries.render(result, args.format, args.region), output=args.output, raw=True)
+        if args.fields and not args.dry_run: result = batteries.slim(result, args.fields)
     elif args.command == "submit": result = prerecorded.submit(args)
     elif args.command == "upload": result = prerecorded.upload(args.file, args.region)
     elif args.command in ("get", "list", "delete", "export", "search"): result = prerecorded.transcript(args)
@@ -143,5 +156,5 @@ Automation: all successful structured results are JSON on stdout.  Use --compact
             data["messages"] = [{"role": item.split(":", 1)[0], "content": (__import__("sys").stdin.read() if item.split(":", 1)[1] == "-" else item.split(":", 1)[1])} for item in args.message]
         result = request("POST", "/v1/chat/completions", data, base_url="https://llm-gateway.eu.assemblyai.com" if args.region == "eu" else "https://llm-gateway.assemblyai.com")
     else: result = request(args.method.upper(), args.path, body(args) if (args.params or args.set) else None, query=dict(item.split("=", 1) for item in args.query), base_url=base(args.region))
-    emit(result, compact=args.compact, output=getattr(args, "output", None), json_mode=args.json)
+    emit(result, compact=args.compact, output=args.output, json_mode=args.json)
 if __name__ == "__main__": main()
