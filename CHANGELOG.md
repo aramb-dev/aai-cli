@@ -10,12 +10,18 @@ All notable changes to aai-cli. The format follows [Keep a Changelog](https://ke
 - `--fields text,words,...` on `transcribe` and `batch` keeps only those fields plus `id`, `status`, `error` and `cache_hit`, and drops nulls.
 - `-q/--quiet` on `transcribe` and `batch` hides progress on stderr.
 - The batch summary reports `cache_hits` and `output_dir`, and stderr shows one result line per file: completed, cache hit, or error.
+- Config-file defaults in `~/.config/aai/config.json`: `region`, `speech_models`, `exports`, `format` and an optional `api_key` fallback. Precedence: flags > environment > config file > built-in defaults.
+- `aai config` shows the effective settings and their sources, always masking `api_key`. `aai config set KEY VALUE` and `aai config unset KEY` write the file atomically with mode 0600; `set api_key -` reads the key from a prompt or stdin.
+- `aai doctor` checks the local setup without the network: CLI and Python versions, `ffprobe` (or macOS `afinfo`), the `websockets` extra, and whether the config file parses, holds valid values, and has safe permissions when it stores a key. Each check reports ok/warn/missing/fail with a fix hint in a new `checks` list; existing fields are unchanged.
 
 ### Changed
 - `--json`, `--compact`, `--output` and `--json-errors` work after the command as well as before it (`aai batch ./media --compact`).
 - Per-poll "is processing" lines print only when stderr is a terminal.
 - Batch progress and per-file `source` use the path relative to the scanned directory instead of the bare file name.
 - When no rate is set, `pricing_note` says to run `aai pricing <usd_per_audio_hour>` instead of naming the config file.
+- `aai pricing` updates only `estimated_usd_per_audio_hour` instead of overwriting the whole config file.
+- `aai doctor` exits non-zero after printing its report when the key is rejected (10, or 14 if unreachable) or the config file can't be parsed (12). Missing optional tools only warn.
+- An unparseable config file now stops every command except `doctor` and `config` with exit 12, instead of failing only on commands that read the pricing rate.
 
 ## 0.4.0
 

@@ -32,6 +32,32 @@ python3 aai.pyz --version
 
 The package installs one `aai` executable. It has no runtime dependency for ordinary HTTP commands; Streaming and WebSocket commands require the optional `websockets` extra.
 
+## Configuration
+
+Defaults live in one JSON file, `~/.config/aai/config.json` (or `$XDG_CONFIG_HOME/aai/config.json`). Manage it with `aai config` instead of editing it by hand:
+
+```sh
+aai config                                   # effective settings and where each comes from; api_key is always masked
+aai config set region eu                     # default --region for every command that offers it
+aai config set speech_models universal-3-5-pro,universal-2
+aai config set exports text,srt              # default --export list for transcribe
+aai config set format text                   # default --format for transcribe and batch
+aai config unset region
+```
+
+| Key | Used for |
+| --- | --- |
+| `region` | `--region` default. Applied only where the command accepts it: `us` is ignored by `transcribe` (global/eu) and `global` by `chat` (us/eu). |
+| `speech_models` | Added to `transcribe`, `submit` and `batch` request bodies unless you set `speech_models` (or `speech_model`) yourself. |
+| `exports` | Default `transcribe --export` list. |
+| `format` | Default `--format` for `transcribe` and `batch`. Ignored with `--no-wait`, and by `batch` for srt/vtt without `--output-dir`; JSON is used there instead. |
+| `api_key` | Fallback only; see below. |
+| `estimated_usd_per_audio_hour` | Set by `aai pricing`. |
+
+**Precedence:** command-line flags > environment variables (`ASSEMBLYAI_API_KEY`) > config file > built-in defaults. A flag always wins, so `--export vtt` replaces the configured list rather than adding to it. Values that don't fit are ignored and reported by `aai doctor`; an unparseable file stops every command except `aai doctor` and `aai config` until you fix it.
+
+`aai config set` and `aai pricing` change only their own key and write the file atomically with mode `0600`. Nothing reads `.env` files: `.env.example` only shows the variable name.
+
 ## Fastest path: one file, one command
 
 `transcribe` waits and polls by default. This is the normal command for a human; `submit` is the non-waiting API-oriented command.
@@ -83,12 +109,24 @@ Run `aai --help` for the global contract and `aai COMMAND --help` for exhaustive
 
 ## Installation, authentication, and security
 
-The credential is read only from `ASSEMBLYAI_API_KEY`. Export it through your shell secret manager, a mode-`0600` local env file that is ignored by Git, or your CI secret store. The CLI never writes credentials.
+The credential comes from `ASSEMBLYAI_API_KEY`. Export it through your shell secret manager, a mode-`0600` local env file that is ignored by Git, or your CI secret store. If the variable is unset, `aai` falls back to `api_key` in the config file. Store it with `aai config set api_key -`, which prompts for the key (or reads it from stdin) so it stays out of your shell history. The file is written with mode `0600`, and `aai doctor` warns when group or others can read a file that holds a key.
 
 ```sh
-# Confirm credentials and connectivity before a large job. This does not upload audio.
+# Check the local setup, then confirm credentials and connectivity before a large job. This does not upload audio.
 aai doctor
 ```
+
+`doctor` reports one row per check with `ok`, `warn`, `missing` or `fail` and a fix hint:
+
+| Check | What it looks at |
+| --- | --- |
+| `cli`, `python` | aai version; Python version and interpreter path |
+| `ffprobe` | duration/cost estimates; falls back to macOS `afinfo`, else `warn` |
+| `websockets` | needed by `stream`/`ws`; `missing` suggests `pipx inject aai-cli websockets` or `uv tool install 'aai-cli[websocket]'` |
+| `config`, `config_permissions` | config path, whether it parses, invalid or unknown keys, and file mode when it holds a key |
+| `api_key` | one `GET /v2/transcript?limit=1` |
+
+Missing optional tools are warnings and leave `ok: true`. A rejected key or an unparseable config file sets `ok: false` and a non-zero exit (10 or 14 for the key, 12 for the file). The JSON keeps the earlier fields (`ok`, `api_key`, `cache`, `ledger`, `pricing_config`, `api_response`) and adds `checks`, `config` and `version`.
 
 Do **not** put the permanent key into browser code, mobile code, repositories, or command-line arguments. Use `aai token` to mint a short-lived Streaming v3 token for browser/mobile clients. Rotate the current key because it was pasted into chat.
 
@@ -233,7 +271,7 @@ Only successful completed responses are cached. Remote URLs and stdin cannot be 
 
 `--dry-run` never uploads or submits. It uses `ffprobe` when installed, otherwise macOS `afinfo`, to inspect local duration. It is a hard no-write guarantee on every write command (`upload`, `submit`, `delete`, `sync`, `chat`, `request` writes, streaming/WebSocket connections, `transcribe`, and `batch`). Cost estimates require a consciously configured local rate because pricing can vary and the CLI must not invent a billing quote. Until you set one, `estimated_usd` is `null` and `pricing_note` tells you to run `aai pricing <usd_per_audio_hour>`.
 
-Local state follows the XDG base-directory convention: cache in `~/.cache/aai/`, usage ledger in `~/.local/share/aai/usage.sqlite3`, and pricing configuration in `~/.config/aai/config.json` (or their `XDG_*_HOME` overrides).
+Local state follows the XDG base-directory convention: cache in `~/.cache/aai/`, usage ledger in `~/.local/share/aai/usage.sqlite3`, and settings (including the pricing rate) in `~/.config/aai/config.json` (or their `XDG_*_HOME` overrides).
 
 ```sh
 # Set YOUR expected USD/audio-hour figure once. 1.23 is only an example; use your own rate.
