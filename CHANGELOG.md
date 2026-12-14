@@ -2,6 +2,21 @@
 
 All notable changes to aai-cli. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+- `batch --output-dir DIR` writes one file per source (`DYK-021.json`, `.txt`, `.srt` or `.vtt`) under DIR, mirroring the input folders so equal names in different folders don't collide. stdout keeps the summary, with metadata only per file.
+- `--format json|text|srt|vtt` on `transcribe` and `batch`. `aai transcribe x.mp3 --format text` prints only the transcript text.
+- `--fields text,words,...` on `transcribe` and `batch` keeps only those fields plus `id`, `status`, `error` and `cache_hit`, and drops nulls.
+- `-q/--quiet` on `transcribe` and `batch` hides progress on stderr.
+- The batch summary reports `cache_hits` and `output_dir`, and stderr shows one result line per file: completed, cache hit, or error.
+
+### Changed
+- `--json`, `--compact`, `--output` and `--json-errors` work after the command as well as before it (`aai batch ./media --compact`).
+- Per-poll "is processing" lines print only when stderr is a terminal.
+- Batch progress and per-file `source` use the path relative to the scanned directory instead of the bare file name.
+- When no rate is set, `pricing_note` says to run `aai pricing <usd_per_audio_hour>` instead of naming the config file.
+
 ## 0.4.0
 
 ### Fixed

@@ -112,7 +112,7 @@ aai --json-errors --compact transcribe missing.mp3 --wait
 aai --compact schema
 ```
 
-`--json` forces JSON even on a terminal. `--compact` forces one-line JSON. `--output FILE` writes the final output to a file. `--json-errors` forces error JSON; errors are automatically JSON whenever stderr is redirected, so agents receive one parseable report. These global flags belong before the command; `--dry-run` works both globally and after every command.
+`--json` forces JSON even on a terminal. `--compact` forces one-line JSON. `--output FILE` writes the final output to a file. `--json-errors` forces error JSON; errors are automatically JSON whenever stderr is redirected, so agents receive one parseable report. These flags and `--dry-run` work both before and after the command, so `aai batch ./media --compact` and `aai --compact batch ./media` are the same.
 
 ### Exit-code and recovery contract
 
@@ -169,7 +169,15 @@ aai transcribe consultation.wav --wait --set domain=medical-v1 \
 aai transcribe call.wav --wait --set redact_pii=true \
   --set redact_pii_policies='["phone_number","email_address","credit_card_number"]' \
   --set redact_pii_audio=true
+
+# Only the transcript text on stdout, ready for a pipe
+aai transcribe meeting.mp3 --format text | wc -w
+
+# Slim JSON: just these fields plus id, status, error and cache_hit, no nulls
+aai transcribe meeting.mp3 --fields text,utterances --set speaker_labels=true
 ```
+
+`--format json|text|srt|vtt` picks what goes to stdout (srt/vtt are fetched from the caption endpoints). A non-JSON format exits with code 15 if the job did not complete. `--quiet`/`-q` hides progress lines; per-poll status lines appear only when stderr is a terminal.
 
 ### Every AssemblyAI request parameter
 
@@ -223,7 +231,7 @@ Only successful completed responses are cached. Remote URLs and stdin cannot be 
 
 ### Cost preview
 
-`--dry-run` never uploads or submits. It uses `ffprobe` when installed, otherwise macOS `afinfo`, to inspect local duration. It is a hard no-write guarantee on every write command (`upload`, `submit`, `delete`, `sync`, `chat`, `request` writes, streaming/WebSocket connections, `transcribe`, and `batch`). Cost estimates require a consciously configured local rate because pricing can vary and the CLI must not invent a billing quote.
+`--dry-run` never uploads or submits. It uses `ffprobe` when installed, otherwise macOS `afinfo`, to inspect local duration. It is a hard no-write guarantee on every write command (`upload`, `submit`, `delete`, `sync`, `chat`, `request` writes, streaming/WebSocket connections, `transcribe`, and `batch`). Cost estimates require a consciously configured local rate because pricing can vary and the CLI must not invent a billing quote. Until you set one, `estimated_usd` is `null` and `pricing_note` tells you to run `aai pricing <usd_per_audio_hour>`.
 
 Local state follows the XDG base-directory convention: cache in `~/.cache/aai/`, usage ledger in `~/.local/share/aai/usage.sqlite3`, and pricing configuration in `~/.config/aai/config.json` (or their `XDG_*_HOME` overrides).
 
@@ -239,7 +247,7 @@ aai batch ~/projects/AnyProject/media --glob '**/*.mp3' --dry-run
 
 ### Batch transcription
 
-`batch` is project-agnostic: point it at any directory. It filters known media extensions, processes deterministically one file at a time, writes progress to stderr, uses the shared cache, and returns one JSON summary containing per-file results.
+`batch` is project-agnostic: point it at any directory. It filters known media extensions, processes deterministically one file at a time, uses the shared cache, and returns one JSON summary with `count`, `completed`, `cache_hits`, `failed` and per-file results. On stderr it prints `[i/n] path` and then one result line per file (`completed in 12s`, `completed (cache hit)`, `error: ...`); `--quiet` turns that off.
 
 ```sh
 # All supported media recursively
@@ -250,8 +258,17 @@ aai batch ~/projects/HistoryOfAI/media --glob 'paragraph-*.mp3' --wait \
   --set speaker_labels=true
 
 # Agent/pipeline form
-aai --compact batch ./media --glob '**/*.wav' --wait > batch-result.jsonl
+aai batch ./media --glob '**/*.wav' --compact > batch-result.jsonl
+
+# One file per clip, mirroring the input folders: out/ProdA/DYK-021.json, ...
+aai batch ./productions --output-dir out --fields text,words,utterances
+
+# Plain text or captions per clip: out/ProdA/DYK-021.txt / .srt
+aai batch ./productions --output-dir out --format text
+aai batch ./productions --output-dir out --format srt
 ```
+
+`--output-dir DIR` writes one file per completed source, named after its stem, under DIR with the input folder layout mirrored so clips with the same name in different folders never overwrite each other. The file follows `--format` (`json`, `text`, `srt`, `vtt`) and, for JSON, `--fields`. With `--output-dir`, the stdout summary keeps only per-file metadata (`source`, `id`, `status`, `error`, `cache_hit`, `output`). Without it, `--fields` or `--format text` slims each result in the summary; srt/vtt need `--output-dir`. Sources in the summary are relative to the scanned directory.
 
 Sequential execution is intentional: it gives predictable spend, avoids accidental rate spikes, and makes a failure attributable to one file. Re-run the same command to resume: completed equivalent files are cache hits.
 
